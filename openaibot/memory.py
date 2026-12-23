@@ -69,13 +69,13 @@ def _bearer_ok(value) -> bool:
 
 class MyuClient:
     def __init__(self, *, base_url: str, bot_id: str, bot_key: str, owner_telegram_id: int,
-                 expected_user_id: int, timeout: float = 10, transport=https_transport,
+                 expected_user_id: int, only_one: bool = True, timeout: float = 10, transport=https_transport,
                  sleep=asyncio.sleep, clock=time.time):
         self._base_url = check_base_url(base_url)
         self._bot_id, self._key = bot_id, bot_key
-        self._owner, self._user_id = owner_telegram_id, expected_user_id
+        self._owner, self._user_id, self._only_one = owner_telegram_id, expected_user_id, only_one
         self._timeout, self._transport, self._sleep, self._clock = timeout, transport, sleep, clock
-        self._token, self._until = None, 0.0
+        self._tokens: dict[int, tuple[str, float]] = {}  # one session per person, never shared
         self._lock = asyncio.Lock()
         self.blocked: str | None = None
 
@@ -94,15 +94,16 @@ class MyuClient:
     async def _session(self, telegram_id: int) -> str:
         if self.blocked:
             raise IdentityBlocked(self.blocked)
-        if telegram_id != self._owner:
+        if self._only_one and telegram_id != self._owner:
             raise IdentityBlocked('foreign_telegram_id')
         async with self._lock:
             if self.blocked:
                 raise IdentityBlocked(self.blocked)
-            if self._token is None or self._until <= self._clock():
-                self._token = None
-                self._token, self._until = await self._open(telegram_id)
-            return self._token
+            now = self._clock()
+            self._tokens = {person: item for person, item in self._tokens.items() if item[1] > now}
+            if telegram_id not in self._tokens:
+                self._tokens[telegram_id] = await self._open(telegram_id)
+            return self._tokens[telegram_id][0]
 
     async def _open(self, telegram_id: int) -> tuple[str, float]:
         # Before the key leaves the server: an expired domain parked elsewhere has a valid
@@ -130,7 +131,8 @@ class MyuClient:
         scopes, expires = details.get('scopes'), details.get('expires_at')
         if details.get('bot_id') != self._bot_id:
             self._block('bot_id')
-        if type(details.get('user_id')) is not int or details['user_id'] != self._user_id:
+        expected = self._user_id if telegram_id == self._owner else telegram_id
+        if type(details.get('user_id')) is not int or details['user_id'] != expected:
             self._block('user_id')
         if not isinstance(scopes, list) or any(not isinstance(s, str) for s in scopes) or set(scopes) != SCOPES:
             self._block('scopes')
@@ -160,8 +162,8 @@ class MyuClient:
                     return data
                 if status == 401 and not reauthorized:
                     reauthorized = True
-                    if self._token == token:
-                        self._token = None
+                    if self._tokens.get(telegram_id, ('',))[0] == token:
+                        del self._tokens[telegram_id]
                     attempt -= 1
                     continue
                 if status in (400, 409, 413):

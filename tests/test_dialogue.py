@@ -77,6 +77,49 @@ async def test_database_failure_on_a_stranger_retries_without_telling_the_owner(
     assert len(await world.users()) == 1 and not world.telegram.sent
 
 
+EVERYBODY = dict(only_one=False, myu_expected_user_id=OWNER)
+
+
+async def test_personal_data_come_from_the_table_at_once(world, cluster):
+    await world.say('Первый вопрос')
+    assert 'обращайся на «вы»' in answers(world)[0]['messages'][0]['content']
+    cluster.psql('openaibot', '-c', f"UPDATE users SET name='Мария', gender='женский', appeal='ты', language='lv' "
+                                    f"WHERE user_tg_id={OWNER}")
+    await world.say('Второй вопрос')
+    system = answers(world)[1]['messages'][0]['content']
+    assert all(part in system for part in ('Имя владельца: Мария.', 'Пол владельца: женский.', 'языке lv', 'на «ты»'))
+
+
+async def test_everybody_gets_answers_without_sharing_anything(world):
+    world.start(**EVERYBODY)
+    world.myu.others = {STRANGER}
+    world.myu.facts = [{'key': 'city', 'text': 'Живёт в Риге'}]
+    await world.say('Секрет владельца про горы')
+    world.myu.facts = []
+    await world.say('Вопрос другого человека', sender=STRANGER, chat=STRANGER)
+    await world.say('О чём мы говорили?')
+    first, other, last = (str(c['messages']) for c in answers(world))
+    assert 'Риге' in first and 'горы' not in other and 'Риге' not in other and 'другого человека' not in last
+    assert 'горы' in last
+    tokens = {b['text']: t for _, path, t, b in world.myu.log if path == 'memory/save'}
+    assert tokens['Секрет владельца про горы'] == 'user-token'
+    assert tokens['Вопрос другого человека'] == f'token-{STRANGER}'
+    assert all('горы' not in str(b) for _, _, t, b in world.myu.log if t == f'token-{STRANGER}')
+    assert [r['sender_id'] for r in await world.messages()] == [OWNER, STRANGER, OWNER]
+
+
+async def test_only_one_also_stops_messages_accepted_earlier(world):
+    world.start(**EVERYBODY)
+    for state in ('received', 'calling'):
+        await world.service.intake(world.update(sender=STRANGER, chat=STRANGER))
+    await world.pool.execute("UPDATE user_messages SET processing_state='calling' WHERE id=2")
+    world.start()
+    await world.service.recover()
+    await world.drain()
+    assert [r['processing_state'] for r in await world.messages()] == ['blocked', 'unknown']
+    assert not world.telegram.sent and not world.openai.calls and not world.myu.log
+
+
 async def test_callback_is_dropped(world):
     from aiogram.types import Update
     await world.service.intake(Update.model_validate({'update_id': 1, 'callback_query': {

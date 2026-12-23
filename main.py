@@ -56,7 +56,7 @@ def load(path: str):
 def build_memory(s: Settings) -> MyuClient:
     return MyuClient(base_url=s.myu_api_base_url, bot_id=s.myu_bot_id, bot_key=s.myu_bot_key,
                      owner_telegram_id=s.owner_telegram_id, expected_user_id=s.myu_expected_user_id,
-                     timeout=s.myu_http_timeout)
+                     only_one=s.only_one, timeout=s.myu_http_timeout)
 
 
 async def check_telegram(bot: Bot, s: Settings) -> int:
@@ -146,7 +146,7 @@ async def run(path: str) -> int:
         for number in (signal.SIGTERM, signal.SIGINT):
             asyncio.get_running_loop().add_signal_handler(number, service.stop)
         await service.recover()
-        log.info('started model=%s effort=%s', main_model(s).model, main_model(s).effort)
+        log.info('started model=%s effort=%s only_one=%s', main_model(s).model, main_model(s).effort, s.only_one)
         polling, delivery = asyncio.create_task(service.poll()), asyncio.create_task(service.delivery.run())
         processing = asyncio.create_task(service.process_loop())
         # Polling and delivery never end by themselves: if one does, stop and let systemd restart.

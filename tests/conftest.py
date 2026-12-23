@@ -104,6 +104,7 @@ class FakeMyu:
     def __init__(self):
         self.log, self.saved, self.results, self.facts = [], {}, [], []
         self.down, self.parked = False, False
+        self.others = set()  # people besides the owner whom the API knows; user_id is their Telegram ID
         self.session = {'user_id': MYU_USER, 'bot_id': 'example-bot-myu', 'scopes': ['myu_read', 'myu_write'],
                         'expires_at': 4102444800}
 
@@ -116,11 +117,15 @@ class FakeMyu:
         if token is None:
             return 401, {'error': 'unauthorized'}
         if (method, path) == ('POST', 'session'):
-            assert token == KEY and body == {'telegram_id': OWNER}
+            assert token == KEY and set(body) == {'telegram_id'}
+            if body['telegram_id'] in self.others:
+                return 200, {'access_token': f"token-{body['telegram_id']}", 'token_type': 'Bearer', 'expires_in': 300}
+            assert body['telegram_id'] == OWNER
             return 200, {'access_token': 'user-token', 'token_type': 'Bearer', 'expires_in': 300}
-        assert token == 'user-token'
+        person = int(token.removeprefix('token-')) if token != 'user-token' else None
+        assert person is None or person in self.others
         if path == 'session':
-            return 200, self.session
+            return 200, {**self.session, 'user_id': person} if person else self.session
         if path == 'memory/save':
             assert set(body) == {'text', 'event_id'}
             old = self.saved.setdefault(body['event_id'], body['text'])
@@ -165,9 +170,11 @@ class World:
     def start(self, **changes):
         """A new process: empty memory, the same database and outside world."""
         s = make_settings(**changes)
+        self.myu.session['user_id'] = s.myu_expected_user_id
         prompts = load_prompts(s.prompts_file, private=False)
         memory = MyuClient(base_url=s.myu_api_base_url, bot_id=s.myu_bot_id, bot_key=s.myu_bot_key,
-                           owner_telegram_id=OWNER, expected_user_id=MYU_USER, transport=self.myu, sleep=no_sleep)
+                           owner_telegram_id=OWNER, expected_user_id=s.myu_expected_user_id,
+                           only_one=s.only_one, transport=self.myu, sleep=no_sleep)
         self.service = Service(settings=s, prompts=prompts, db=self.db, bot=self.telegram, bot_id=BOT, memory=memory,
                                caller=PaidCaller(self.openai, self.db, load_pricing(s.pricing_file), sleep=no_sleep),
                                sleep=no_sleep)

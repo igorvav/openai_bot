@@ -1,4 +1,4 @@
-"""The very first gate: new messages of people in private chats; only the owner gets a dialogue."""
+"""The very first gate: new messages of people in private chats; who gets answers is decided by the service."""
 from __future__ import annotations
 
 from aiogram.types import Message, Update

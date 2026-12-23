@@ -9,6 +9,7 @@ import logging
 import random
 import time
 from collections import deque
+from dataclasses import dataclass
 
 import asyncpg
 from aiogram.exceptions import TelegramAPIError
@@ -24,24 +25,34 @@ from .presentation import Sender
 
 log = logging.getLogger('openaibot.service')
 
-GREETING = 'Привет! Это диалог с твоей Личной Вселенной. Напиши вопрос или мысль.'
-ASK_TEXT = 'Напиши свой вопрос текстом.'
-UNKNOWN_COMMAND = 'Такой команды нет. Просто напиши вопрос.'
-BAD_TEXT = 'Не могу принять этот текст: в нём недопустимые символы. Отправь его ещё раз без них.'
+GREETING = 'Привет! Это диалог с Личной Вселенной. Можно сразу написать вопрос или мысль.'
+ASK_TEXT = 'Вопрос нужно написать текстом.'
+UNKNOWN_COMMAND = 'Такой команды нет. Вопрос можно написать обычным сообщением.'
+BAD_TEXT = 'Не могу принять этот текст: в нём недопустимые символы. Его можно отправить ещё раз без них.'
 WAIT_TEXT = 'Готовлю ответ…'
-DB_DOWN = 'База данных временно недоступна. Отвечу после восстановления; если ответа не будет, повтори вопрос.'
+DB_DOWN = 'База данных временно недоступна. Отвечу после восстановления; если ответа не будет, вопрос нужно повторить.'
 IDENTITY_ERROR = 'Личность MYU не подтверждена, поэтому ответы и память остановлены. Нужна проверка настроек на сервере.'
 UNKNOWN_RESULT = ('Ответ на это сообщение потерян, а запрос мог быть уже оплачен, поэтому сам я его не повторяю. '
-                  'Если ответ нужен, отправь вопрос ещё раз.')
-MODEL_FAILED = 'Сейчас не удалось получить ответ. Попробуй ещё раз немного позже.'
+                  'Если ответ нужен, вопрос нужно отправить ещё раз.')
+MODEL_FAILED = 'Сейчас не удалось получить ответ. Можно попробовать ещё раз немного позже.'
 
 SAVE_WAIT, SEARCH_WAIT, EXTRA_WAIT = 10.0, 35.0, 8.0
 PROFILE_CACHE = 300.0
 REWRITE_TIMEOUT, REWRITE_OUTPUT = 8.0, 120
 
 
+MAX_DIALOGUES = 1000
+
+
+@dataclass
+class Dialogue:
+    """What the process remembers about one person. Empty after a restart, never shared between people."""
+    history: deque
+    profile: tuple[float, list] | None = None
+
+
 class Delivery:
-    """Sends owner messages to VMEM until confirmed. Always the same event ID and the same text."""
+    """Sends messages to VMEM until confirmed. Always the same event ID and the same text."""
 
     def __init__(self, db: Database, memory: MyuClient):
         self._db, self._memory = db, memory
@@ -77,9 +88,10 @@ class Delivery:
     async def run(self, interval: float = 15.0) -> None:
         while True:
             try:
+                failed = set()  # trouble with one person's memory does not hold up the others
                 for row in await self._db.due_deliveries():
-                    if await self.deliver(row) == 'pending':
-                        break
+                    if row['sender_id'] not in failed and await self.deliver(row) == 'pending':
+                        failed.add(row['sender_id'])
             except DB_ERRORS as exc:
                 log.warning('vmem loop database class=%s', type(exc).__name__)
             await asyncio.sleep(interval)
@@ -92,19 +104,26 @@ class Service:
         self.memory, self.caller, self._sleep = memory, caller, sleep
         self.sender = Sender(bot, sleep=sleep)
         self.delivery = Delivery(db, memory)
-        # The recent dialogue exists only here and is empty after a restart.
-        self.history: deque[dict] = deque(maxlen=max(12, settings.history_messages))
-        self.language = settings.owner_language
+        self._dialogues: dict[int, Dialogue] = {}
         self.offset: int | None = None
-        self._profile: tuple[float, list] | None = None
         self._waiting: dict[int, int] = {}
         self._wake = asyncio.Event()
         self._stop = asyncio.Event()
         self._background: set[asyncio.Task] = set()
 
+    def answers_to(self, tg_id: int) -> bool:
+        return not self.s.only_one or tg_id == self.s.owner_telegram_id
+
+    def dialogue(self, tg_id: int) -> Dialogue:
+        found = self._dialogues.pop(tg_id, None) or Dialogue(deque(maxlen=max(12, self.s.history_messages)))
+        self._dialogues[tg_id] = found  # the most recent is last
+        if len(self._dialogues) > MAX_DIALOGUES:
+            del self._dialogues[next(iter(self._dialogues))]
+        return found
+
     # --- intake --------------------------------------------------------------------
     async def intake(self, update: Update) -> None:
-        """Register the sender, then commit the owner's text; strangers get no answer and their text is not kept.
+        """Register the sender, then commit the text. With ONLY_ONE strangers get no answer and their text is not kept.
         A database error propagates, so Telegram keeps the update."""
         message = private_message(update)
         if message is None:
@@ -112,7 +131,7 @@ class Service:
         sender = message.from_user
         if await self.db.ensure_user(sender.id, self._clean(sender.first_name), self._clean(sender.language_code) or None):
             log.info('user outcome=created')
-        if sender.id != self.s.owner_telegram_id:
+        if not self.answers_to(sender.id):
             return
         chat_id = message.chat.id
         text = message.text if message.text is not None else message.caption
@@ -127,7 +146,6 @@ class Service:
         if not self._storable(text):
             await self.sender.send(chat_id, BAD_TEXT)
             return
-        self.language = message.from_user.language_code or self.s.owner_language
         event_id = f'{self.s.myu_bot_id}:telegram:{self.bot_id}:chat:{chat_id}:message:{message.message_id}'
         created = await self.db.store_message(
             bot_id=self.bot_id, chat_id=chat_id, message_id=message.message_id, sender_id=message.from_user.id,
@@ -169,22 +187,23 @@ class Service:
                 self.offset = update.update_id + 1
 
     async def _commit(self, update: Update) -> None:
-        # Only the owner is told about problems, and only about the owner's own message.
+        # Problems are reported only to the author, and only if the bot talks to this person.
         message = private_message(update)
-        delay, warned = 1, message is None or message.from_user.id != self.s.owner_telegram_id
+        author = message.from_user.id if message is not None else 0
+        delay, warned = 1, message is None or not self.answers_to(author)
         while True:
             try:
                 return await self.intake(update)
             except (asyncpg.DataError, asyncpg.IntegrityConstraintViolationError) as exc:
                 log.error('intake outcome=skipped class=%s', type(exc).__name__)
                 if not warned:
-                    await self.sender.send(self.s.owner_telegram_id, BAD_TEXT)
+                    await self.sender.send(author, BAD_TEXT)
                 return
             except DB_ERRORS as exc:
                 log.error('intake outcome=database_unavailable class=%s', type(exc).__name__)
                 if not warned:
                     warned = True
-                    await self.sender.send(self.s.owner_telegram_id, DB_DOWN)
+                    await self.sender.send(author, DB_DOWN)
                 await self._sleep(delay)
                 delay = min(delay * 2, 60)
             except Exception as exc:
@@ -194,7 +213,8 @@ class Service:
     # --- processing -----------------------------------------------------------------
     async def recover(self) -> None:
         for row in await self.db.recover():
-            await self.sender.send(row['chat_id'], UNKNOWN_RESULT, reply_to=row['message_id'])
+            if self.answers_to(row['chat_id']):
+                await self.sender.send(row['chat_id'], UNKNOWN_RESULT, reply_to=row['message_id'])
 
     async def process_loop(self) -> None:
         """One message at a time, in the order of arrival."""
@@ -223,7 +243,11 @@ class Service:
             await asyncio.wait(set(self._background), timeout=timeout)
 
     async def process(self, row) -> None:
-        chat_id = row['chat_id']
+        chat_id, owner = row['chat_id'], row['sender_id']
+        if not self.answers_to(owner):  # accepted earlier, before ONLY_ONE was switched on
+            await self.db.set_state(row['id'], 'blocked')
+            return
+        history = self.dialogue(owner).history
         if row['processing_attempts'] > MAX_PROCESSING_ATTEMPTS:
             await self._close(row, 'failed', MODEL_FAILED)
             return
@@ -235,15 +259,18 @@ class Service:
         self._track(save)
         question = row['message_text'].strip()
         try:
+            person = await self.db.user(owner)
+            if person is None:
+                raise LookupError('no such user')
             recall = await self._recall(row, question, save)
             prompt = context.build_prompt(
-                prompts=self.prompts, system=self._system(), history=list(self.history), recall=recall,
-                question=question, fresh_start=not self.history, history_messages=self.s.history_messages,
+                prompts=self.prompts, system=self._system(person), history=list(history), recall=recall,
+                question=question, fresh_start=not history, history_messages=self.s.history_messages,
                 memory_tokens=self.s.memory_tokens, prompt_tokens=self.s.prompt_tokens,
                 profile_tokens=self.s.profile_tokens, structure_bytes=self.s.structure_bytes)
             log.info('context row=%d save=%s search=%s found=%d memory_lines=%d profile=%d structure=%s history=%d '
                      'tokens_estimate=%d', row['id'], recall.save, recall.search, len(recall.fragments),
-                     prompt.memory_lines, len(recall.profile), recall.structure is not None, len(self.history),
+                     prompt.memory_lines, len(recall.profile), recall.structure is not None, len(history),
                      prompt.tokens)
             answer = await self.caller.complete(row['id'], row['event_id'], 'answer', main_model(self.s),
                                                 prompt.messages)
@@ -251,7 +278,7 @@ class Service:
             await self._close(row, 'blocked', IDENTITY_ERROR)
             return
         except CallFailed as exc:
-            self._remember('user', question)
+            history.append({'role': 'user', 'content': question})
             lost = exc.outcome in ('unknown', 'not_allowed')
             await self._close(row, 'unknown' if lost else 'failed', UNKNOWN_RESULT if lost else MODEL_FAILED)
             return
@@ -264,8 +291,8 @@ class Service:
             log.error('processing row=%d class=%s', row['id'], type(exc).__name__)
             await self._close(row, 'failed', MODEL_FAILED)
             return
-        self._remember('user', question)
-        self._remember('assistant', answer)
+        history.append({'role': 'user', 'content': question})
+        history.append({'role': 'assistant', 'content': answer})
         await self._close(row, 'answered', answer)
         if self.s.facts_enabled and row['own_words'] and len(question) > self.s.facts_min_chars:
             self._track(asyncio.create_task(self._extract_facts(row, save, recall.profile)))
@@ -274,12 +301,10 @@ class Service:
         self._background.add(task)
         task.add_done_callback(self._background.discard)
 
-    def _remember(self, role: str, content: str) -> None:
-        self.history.append({'role': role, 'content': content})
-
-    def _system(self) -> str:
-        return context.system_prompt(self.prompts, name=self.s.owner_name, gender=self.s.owner_gender,
-                                     appeal=self.s.owner_appeal, language=self.language)
+    def _system(self, person) -> str:
+        """Personal data come only from the table, read for every message, so manual edits work at once."""
+        return context.system_prompt(self.prompts, name=' '.join(person['name'].split())[:64], gender=person['gender'],
+                                     appeal=person['appeal'], language=person['language'][:35])
 
     async def _close(self, row, state: str, text: str) -> None:
         delivered = await self.sender.deliver(row['chat_id'], self._waiting.pop(row['id'], None), text)
@@ -305,7 +330,7 @@ class Service:
         except MemoryUnavailable:
             available = False
         if available:
-            history = list(self.history)[-self.s.history_messages:] if self.s.history_messages else []
+            history = list(self.dialogue(owner).history)[-self.s.history_messages:] if self.s.history_messages else []
             queries = [context.clip(question, self.s.conversation_query_chars)]
             if self.s.conversation_search and history:
                 extra = await self._rewrite(row, question, history) or context.conversation_query(
@@ -334,11 +359,12 @@ class Service:
             return None
 
     async def _load_profile(self, owner: int):
-        if self._profile and self._profile[0] > time.monotonic():
-            return self._profile[1]
+        dialogue = self.dialogue(owner)
+        if dialogue.profile and dialogue.profile[0] > time.monotonic():
+            return dialogue.profile[1]
         profile = await self._limited(self.memory.profile(owner), EXTRA_WAIT)
         if profile is not None:
-            self._profile = (time.monotonic() + PROFILE_CACHE, profile)
+            dialogue.profile = (time.monotonic() + PROFILE_CACHE, profile)
         return profile
 
     async def _load_structure(self, owner: int):
@@ -372,7 +398,7 @@ class Service:
                 await self.memory.save_facts(
                     row['sender_id'], [{**f, 'event_id': row['event_id'], 'said_at': said_at} for f in found],
                     facts.is_remember_request(row['message_text']))
-                self._profile = None
+                self.dialogue(row['sender_id']).profile = None
             log.info('facts row=%d count=%d', row['id'], len(found))
         except Exception as exc:
             log.warning('facts row=%d class=%s', row['id'], type(exc).__name__)

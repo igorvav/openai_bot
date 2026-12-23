@@ -32,6 +32,7 @@ class Settings:
     myu_bot_key: str = field(repr=False)
     myu_expected_user_id: int = field(repr=False)
     prompts_file: str
+    only_one: bool = True  # answer the owner only; False: everybody who writes in a private chat
     allow_expensive_model: bool = False
     pricing_file: str = str(APP_DIR / 'config' / 'pricing.json')
     db_host: str = '/var/run/postgresql'
@@ -39,10 +40,6 @@ class Settings:
     db_name: str = 'openaibot'
     db_user: str = 'openaibot'
     db_password: str = field(default='', repr=False)
-    owner_name: str = field(default='', repr=False)
-    owner_gender: str = field(default='', repr=False)
-    owner_appeal: str = 'ты'
-    owner_language: str = 'ru'
     myu_http_timeout: int = 10
     structure_enabled: bool = True
     structure_bytes: int = 6000
@@ -64,6 +61,8 @@ class Settings:
 
 # The access list keeps its plural name so that an attempt to add a second ID is a visible error.
 _FILE_KEYS = {'owner_telegram_id': 'ALLOWED_TELEGRAM_IDS'}
+# Personal data now lives in the table "users"; old files with these keys still work.
+_OBSOLETE = {'OWNER_NAME', 'OWNER_GENDER', 'OWNER_APPEAL', 'OWNER_LANGUAGE'}
 _RANGES = {
     'owner_telegram_id': (1, MAX_ID), 'myu_expected_user_id': (1, MAX_ID), 'db_port': (1, 65535),
     'myu_http_timeout': (1, 60), 'structure_bytes': (0, 64000), 'facts_min_chars': (0, 4000),
@@ -113,7 +112,7 @@ def load_settings(path: str | Path) -> Settings:
     check_private_file(path)
     raw = {key: (value or '').strip() for key, value in dotenv_values(path, interpolate=False).items()}
     known = {_file_key(item.name): item for item in fields(Settings)}
-    unknown = sorted(set(raw) - set(known))
+    unknown = sorted(set(raw) - set(known) - _OBSOLETE)
     if unknown:
         raise ConfigError('Неизвестные параметры: ' + ', '.join(unknown))
     values, missing, invalid = {}, [], []
@@ -150,8 +149,10 @@ def _validate(s: Settings) -> None:
         raise ConfigError('Неверный формат MYU_BOT_ID')
     if s.db_name != 'openaibot':
         raise ConfigError('DB_NAME должен быть openaibot')
-    if s.owner_gender not in ('', 'мужской', 'женский'):
-        raise ConfigError('OWNER_GENDER: «мужской», «женский» или пусто')
+    if not s.only_one and s.myu_expected_user_id != s.owner_telegram_id:
+        # Other people are allowed only with the bot's own memory, where a user is known by the Telegram ID.
+        raise ConfigError('ONLY_ONE=False требует отдельной памяти бота: MYU_EXPECTED_USER_ID должен быть '
+                          'равен ALLOWED_TELEGRAM_IDS')
     check_base_url(s.myu_api_base_url)
     if not s.debug and not s.allow_expensive_model:
         raise ConfigError('DEBUG=False включает дорогую модель: подтверди это параметром ALLOW_EXPENSIVE_MODEL=true')

@@ -27,7 +27,7 @@ def write(tmp_path, text, mode=0o600):
 
 def test_example_file_matches_settings(tmp_path):
     s = load_settings(write(tmp_path, EXAMPLE))
-    assert s.debug and s.owner_appeal == 'ты' and 'EXAMPLE_TOKEN' not in repr(s) and str(s.owner_telegram_id) not in repr(s)
+    assert s.debug and s.only_one and 'EXAMPLE_TOKEN' not in repr(s) and str(s.owner_telegram_id) not in repr(s)
 
 
 @pytest.mark.parametrize('old,new,expected', [
@@ -42,6 +42,18 @@ def test_example_file_matches_settings(tmp_path):
 def test_bad_configuration_stops_the_start(tmp_path, old, new, expected):
     with pytest.raises(ConfigError, match=expected):
         load_settings(write(tmp_path, EXAMPLE.replace(old, new)))
+
+
+def test_only_one_switch(tmp_path):
+    old = EXAMPLE + 'OWNER_NAME=X\nOWNER_GENDER=\nOWNER_APPEAL=ты\nOWNER_LANGUAGE=ru\n'  # keys of the previous version
+    assert load_settings(write(tmp_path, old.replace('ONLY_ONE=True\n', ''))).only_one
+    everybody = EXAMPLE.replace('ONLY_ONE=True', 'ONLY_ONE=False')
+    with pytest.raises(ConfigError, match='MYU_EXPECTED_USER_ID'):
+        load_settings(write(tmp_path, everybody))
+    own = everybody.replace('MYU_EXPECTED_USER_ID=1000', 'MYU_EXPECTED_USER_ID=1000000002')
+    assert not load_settings(write(tmp_path, own)).only_one
+    with pytest.raises(ConfigError, match='ONLY_ONE'):
+        load_settings(write(tmp_path, EXAMPLE.replace('ONLY_ONE=True', 'ONLY_ONE=maybe')))
 
 
 def test_open_file_is_refused(tmp_path):

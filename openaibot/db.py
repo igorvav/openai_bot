@@ -65,6 +65,9 @@ class Database:
                WHERE NOT EXISTS (SELECT 1 FROM users WHERE user_tg_id=$1)
                ON CONFLICT (user_tg_id) DO NOTHING RETURNING user_id''', tg_id, name, language) is not None
 
+    async def user(self, tg_id: int) -> asyncpg.Record | None:
+        return await self.pool.fetchrow('SELECT name, gender, appeal, language FROM users WHERE user_tg_id=$1', tg_id)
+
     # --- incoming messages ---------------------------------------------------
     async def store_message(self, *, bot_id: int, chat_id: int, message_id: int, sender_id: int, text: str,
                             sent_at: datetime, event_id: str, own_words: bool) -> bool:
