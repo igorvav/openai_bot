@@ -11,7 +11,7 @@ import pytest
 from conftest import ROOT, World, make_settings
 from openaibot import context
 from openaibot.config import ConfigError, check_base_url, load_pricing, load_settings
-from openaibot.db import MIGRATION, Database
+from openaibot.db import MIGRATIONS, Database
 from openaibot.memory import Fragment
 from openaibot.models import Usage, check_model_policy, cost_usd, main_model, price_for
 
@@ -71,17 +71,19 @@ def test_base_url_is_strict():
 
 
 async def test_migration_is_repeatable_and_role_is_limited(cluster, pool):
-    cluster.psql('openaibot', '-f', str(MIGRATION))
+    for migration in MIGRATIONS * 2:
+        cluster.psql('openaibot', '-f', str(migration))
     await Database(pool).verify()
     for statement in ('DELETE FROM user_messages', 'TRUNCATE token_usage', "UPDATE user_messages SET message_text='x'",
-                      'CREATE TABLE public.extra(id int)'):
+                      'CREATE TABLE public.extra(id int)', 'DELETE FROM users', "UPDATE users SET name='x'"):
         with pytest.raises(asyncpg.InsufficientPrivilegeError):
             await pool.execute(statement)
 
 
-def test_migration_refuses_another_database(cluster):
-    with pytest.raises(subprocess.CalledProcessError):
-        cluster.psql('other', '-f', str(MIGRATION))
+def test_migrations_refuse_another_database(cluster):
+    for migration in MIGRATIONS:
+        with pytest.raises(subprocess.CalledProcessError):
+            cluster.psql('other', '-f', str(migration))
 
 
 async def test_wrong_database_and_second_instance_are_refused(cluster, pool):
@@ -134,4 +136,4 @@ def test_source_has_no_other_storage_or_sibling_imports():
                             else [node.module] if isinstance(node, ast.ImportFrom) and not node.level else [])}
     assert modules - set(sys.stdlib_module_names) == {'aiogram', 'aiohttp', 'asyncpg', 'dotenv', 'openai', 'openaibot'}
     assert 'sys.path' not in source and not re.search(r"open\([^)]*['\"][wa]|write_text|write_bytes", source)
-    assert set(re.findall(r'INSERT INTO (\w+)', source)) == {'user_messages', 'token_usage'}
+    assert set(re.findall(r'INSERT INTO (\w+)', source)) == {'users', 'user_messages', 'token_usage'}

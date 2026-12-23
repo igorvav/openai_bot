@@ -26,17 +26,55 @@ async def test_owner_gets_answer_in_waiting_message(world):
 
 
 @pytest.mark.parametrize('changes', [
-    dict(sender=STRANGER, chat=STRANGER), dict(sender=STRANGER), dict(chat=-100500, chat_type='group'),
+    dict(sender=STRANGER), dict(chat=-100500, chat_type='group'),
     dict(chat=-100500, chat_type='supergroup'), dict(chat=-100500, chat_type='channel'),
     dict(chat=STRANGER), dict(kind='edited_message'), dict(kind='channel_post'), dict(kind='business_message'),
     dict(sender_chat={'id': -1005, 'type': 'channel', 'title': 'x'}),
     {'from': {'id': OWNER, 'is_bot': True, 'first_name': 'X'}},
-    dict(sender=STRANGER, chat=STRANGER, forward_origin={'type': 'user', 'date': 1766500000, 'sender_user': {
-        'id': OWNER, 'is_bot': False, 'first_name': 'X'}}),
 ])
 async def test_everything_foreign_is_dropped_before_any_action(world, changes):
     await world.say(f'Мой ID {OWNER}', **changes)
     assert not await world.messages() and not world.openai.calls and not world.myu.log and not world.telegram.sent
+    assert not await world.users()
+
+
+@pytest.mark.parametrize('extra', [{}, dict(forward_origin={'type': 'user', 'date': 1766500000, 'sender_user': {
+    'id': OWNER, 'is_bot': False, 'first_name': 'X'}})])
+async def test_stranger_is_registered_once_and_gets_nothing_else(world, extra):
+    person = {'id': STRANGER, 'is_bot': False, 'first_name': 'Анна', 'language_code': 'lv'}
+    await world.say('Чужой текст', chat=STRANGER, **{'from': person}, **extra)
+    await world.say('/start', chat=STRANGER, **{'from': {**person, 'first_name': 'Другое', 'language_code': 'en'}})
+    user, = await world.users()
+    assert type(user['user_id']) is int and user['created_at'] is not None
+    assert (user['user_tg_id'], user['name'], user['language']) == (STRANGER, 'Анна', 'lv')
+    assert (user['appeal'], user['gender']) == ('вы', 'мужской')
+    assert not await world.messages() and not world.openai.calls and not world.myu.log and not world.telegram.sent
+
+
+async def test_user_defaults_ids_and_odd_profile(world):
+    for number in range(3):  # repeated messages do not burn numbers
+        await world.say('/start')
+    await world.say(chat=STRANGER, **{'from': {'id': STRANGER, 'is_bot': False, 'first_name': 'А\0\ud800 '}})
+    owner, stranger = await world.users()
+    assert (owner['user_id'], owner['user_tg_id'], stranger['user_id']) == (1, OWNER, 2)
+    assert (stranger['name'], stranger['language']) == ('А', 'ru')
+
+
+async def test_simultaneous_first_messages_create_one_user(world):
+    created = await asyncio.gather(*(world.db.ensure_user(STRANGER, 'А', None) for _ in range(5)))
+    assert sum(created) == 1 and len(await world.users()) == 1
+
+
+async def test_database_failure_on_a_stranger_retries_without_telling_the_owner(world, monkeypatch):
+    real, failures = world.db.ensure_user, [asyncpg.CannotConnectNowError('down')] * 2
+
+    async def flaky(*args):
+        if failures:
+            raise failures.pop()
+        return await real(*args)
+    monkeypatch.setattr(world.db, 'ensure_user', flaky)
+    await world.service._commit(world.update(sender=STRANGER, chat=STRANGER))
+    assert len(await world.users()) == 1 and not world.telegram.sent
 
 
 async def test_callback_is_dropped(world):

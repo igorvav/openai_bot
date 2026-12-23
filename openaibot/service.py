@@ -15,7 +15,7 @@ from aiogram.exceptions import TelegramAPIError
 from aiogram.types import Message, Update
 
 from . import context, facts
-from .access import is_own_words, owner_message
+from .access import is_own_words, private_message
 from .config import Settings
 from .db import DB_ERRORS, MAX_PROCESSING_ATTEMPTS, Database
 from .memory import MAX_TEXT, IdentityBlocked, MemoryRejected, MemoryUnavailable, MyuClient
@@ -104,9 +104,15 @@ class Service:
 
     # --- intake --------------------------------------------------------------------
     async def intake(self, update: Update) -> None:
-        """Commit the owner's text. A database error propagates, so Telegram keeps the update."""
-        message = owner_message(update, self.s.owner_telegram_id)
+        """Register the sender, then commit the owner's text; strangers get no answer and their text is not kept.
+        A database error propagates, so Telegram keeps the update."""
+        message = private_message(update)
         if message is None:
+            return
+        sender = message.from_user
+        if await self.db.ensure_user(sender.id, self._clean(sender.first_name), self._clean(sender.language_code) or None):
+            log.info('user outcome=created')
+        if sender.id != self.s.owner_telegram_id:
             return
         chat_id = message.chat.id
         text = message.text if message.text is not None else message.caption
@@ -128,6 +134,11 @@ class Service:
             text=text, sent_at=message.date, event_id=event_id, own_words=is_own_words(message))
         log.info('intake outcome=%s', 'stored' if created else 'repeated')
         self._wake.set()
+
+    @staticmethod
+    def _clean(value: str | None) -> str:
+        """Profile text that PostgreSQL always accepts."""
+        return (value or '').replace('\0', '').encode('utf-8', 'ignore').decode('utf-8').strip()
 
     @staticmethod
     def _is_content(message: Message) -> bool:
@@ -158,13 +169,16 @@ class Service:
                 self.offset = update.update_id + 1
 
     async def _commit(self, update: Update) -> None:
-        delay, warned = 1, False
+        # Only the owner is told about problems, and only about the owner's own message.
+        message = private_message(update)
+        delay, warned = 1, message is None or message.from_user.id != self.s.owner_telegram_id
         while True:
             try:
                 return await self.intake(update)
             except (asyncpg.DataError, asyncpg.IntegrityConstraintViolationError) as exc:
                 log.error('intake outcome=skipped class=%s', type(exc).__name__)
-                await self.sender.send(self.s.owner_telegram_id, BAD_TEXT)
+                if not warned:
+                    await self.sender.send(self.s.owner_telegram_id, BAD_TEXT)
                 return
             except DB_ERRORS as exc:
                 log.error('intake outcome=database_unavailable class=%s', type(exc).__name__)

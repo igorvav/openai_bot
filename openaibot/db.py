@@ -1,4 +1,4 @@
-"""PostgreSQL access: exactly two tables, incoming messages and token usage."""
+"""PostgreSQL access: exactly three tables: users, incoming messages, token usage."""
 from __future__ import annotations
 
 import asyncio
@@ -9,8 +9,8 @@ import asyncpg
 
 from .config import ConfigError, Settings
 
-MIGRATION = Path(__file__).resolve().parents[1] / 'migrations' / '001_init.sql'
-TABLES = {'user_messages', 'token_usage'}
+MIGRATIONS = sorted((Path(__file__).resolve().parents[1] / 'migrations').glob('*.sql'))
+TABLES = {'users', 'user_messages', 'token_usage'}
 DB_ERRORS = (asyncpg.PostgresError, asyncpg.InterfaceError, OSError, TimeoutError)
 MAX_PROCESSING_ATTEMPTS = 3
 _LOCK_KEY = 0x6F70656E616962  # one polling process per database
@@ -56,6 +56,14 @@ class Database:
             await asyncio.wait_for(self.pool.close(), 10)
         except TimeoutError:
             self.pool.terminate()
+
+    # --- users -----------------------------------------------------------------
+    async def ensure_user(self, tg_id: int, name: str, language: str | None) -> bool:
+        """Create an unknown user; an existing row is never changed. Other columns take the table defaults."""
+        return await self.pool.fetchval(
+            '''INSERT INTO users(user_tg_id, name, language) SELECT $1, $2, COALESCE($3, 'ru')
+               WHERE NOT EXISTS (SELECT 1 FROM users WHERE user_tg_id=$1)
+               ON CONFLICT (user_tg_id) DO NOTHING RETURNING user_id''', tg_id, name, language) is not None
 
     # --- incoming messages ---------------------------------------------------
     async def store_message(self, *, bot_id: int, chat_id: int, message_id: int, sender_id: int, text: str,

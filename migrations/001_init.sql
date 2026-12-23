@@ -8,7 +8,7 @@ BEGIN
         RAISE EXCEPTION 'This migration is only for the database openaibot';
     END IF;
     IF EXISTS (SELECT 1 FROM pg_tables WHERE schemaname NOT IN ('pg_catalog', 'information_schema')
-               AND tablename NOT IN ('user_messages', 'token_usage')) THEN
+               AND tablename NOT IN ('user_messages', 'token_usage', 'users')) THEN
         RAISE EXCEPTION 'Database openaibot contains other tables; check its purpose first';
     END IF;
 END $$;

@@ -12,7 +12,7 @@ import asyncpg
 import pytest
 
 from openaibot.config import Settings, load_pricing, load_prompts
-from openaibot.db import MIGRATION, Database
+from openaibot.db import MIGRATIONS, Database
 from openaibot.memory import MyuClient
 from openaibot.models import PaidCaller
 from openaibot.service import Service
@@ -42,7 +42,8 @@ def cluster(tmp_path_factory):
     try:
         psql('postgres', '-c', 'CREATE ROLE openaibot LOGIN', '-c', 'CREATE DATABASE openaibot', '-c',
              'CREATE DATABASE other')
-        psql('openaibot', '-f', str(MIGRATION))
+        for migration in MIGRATIONS:
+            psql('openaibot', '-f', str(migration))
         yield SimpleNamespace(host=str(socket), psql=psql)
     finally:
         run(pg_bin('pg_ctl'), '-D', str(data), '-w', '-m', 'immediate', 'stop')
@@ -51,7 +52,7 @@ def cluster(tmp_path_factory):
 
 @pytest.fixture
 async def pool(cluster):
-    cluster.psql('openaibot', '-c', 'TRUNCATE token_usage, user_messages RESTART IDENTITY')
+    cluster.psql('openaibot', '-c', 'TRUNCATE token_usage, user_messages, users RESTART IDENTITY')
     pool = await asyncpg.create_pool(host=cluster.host, user='openaibot', database='openaibot', min_size=1, max_size=5)
     yield pool
     await pool.close()
@@ -194,6 +195,9 @@ class World:
 
     async def messages(self):
         return await self.pool.fetch('SELECT * FROM user_messages ORDER BY id')
+
+    async def users(self):
+        return await self.pool.fetch('SELECT * FROM users ORDER BY user_id')
 
     async def usage(self):
         return await self.pool.fetch('SELECT * FROM token_usage ORDER BY id')

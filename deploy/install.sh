@@ -60,7 +60,8 @@ main() {
     if [ "$(as_postgres -d postgres -Atc "SELECT 1 FROM pg_database WHERE datname='$SVC'")" != 1 ]; then
         as_postgres -d postgres -c "CREATE DATABASE $SVC ENCODING 'UTF8' TEMPLATE template0"
     fi
-    as_postgres -d "$SVC" < "$app/migrations/001_init.sql"
+    local migration
+    for migration in "$app"/migrations/*.sql; do as_postgres -d "$SVC" < "$migration"; done
     as_postgres -d postgres -c "REVOKE ALL ON DATABASE $SVC FROM PUBLIC" -c "GRANT CONNECT ON DATABASE $SVC TO $SVC"
     runuser -u "$SVC" -- psql -X -w -d "$SVC" -Atc 'SELECT 1' >/dev/null ||
         echo "   Вход роли $SVC отклонён. Добавь в pg_hba.conf выше запрещающих строк: local $SVC $SVC peer"

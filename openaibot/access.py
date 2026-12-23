@@ -1,17 +1,17 @@
-"""The very first gate: one human owner, one private chat, new messages only."""
+"""The very first gate: new messages of people in private chats; only the owner gets a dialogue."""
 from __future__ import annotations
 
 from aiogram.types import Message, Update
 
 
-def owner_message(update: Update, owner_id: int) -> Message | None:
-    """Return the message only when it is the owner's own new message in the private chat."""
+def private_message(update: Update) -> Message | None:
+    """Return the message only when a person wrote it, as themselves, in their private chat with the bot."""
     message = update.message
     if message is None or update.event_type != 'message':
         return None
     sender, chat = message.from_user, message.chat
-    if (sender is None or sender.is_bot or sender.id != owner_id
-            or chat.type != 'private' or chat.id != owner_id or message.sender_chat is not None):
+    if (sender is None or sender.is_bot
+            or chat.type != 'private' or chat.id != sender.id or message.sender_chat is not None):
         return None
     return message
 
