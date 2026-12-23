@@ -1,1 +1,1 @@
-"""Standalone single-owner Telegram bot with a MYU ("Personal Universe") dialogue."""
+"""Standalone Telegram bot for emotional support with long-term memory."""

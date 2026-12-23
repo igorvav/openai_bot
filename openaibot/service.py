@@ -25,15 +25,15 @@ from .presentation import Sender
 
 log = logging.getLogger('openaibot.service')
 
-GREETING = 'Привет! Это диалог с Личной Вселенной. Можно сразу написать вопрос или мысль.'
-ASK_TEXT = 'Вопрос нужно написать текстом.'
-UNKNOWN_COMMAND = 'Такой команды нет. Вопрос можно написать обычным сообщением.'
+GREETING = 'Привет! Я Утешитель. Можно рассказать, что на душе: я рядом и слушаю.'
+ASK_TEXT = 'Пока я понимаю только текст. Можно рассказать словами.'
+UNKNOWN_COMMAND = 'Такой команды нет. Можно просто написать, что на душе.'
 BAD_TEXT = 'Не могу принять этот текст: в нём недопустимые символы. Его можно отправить ещё раз без них.'
 WAIT_TEXT = 'Готовлю ответ…'
-DB_DOWN = 'База данных временно недоступна. Отвечу после восстановления; если ответа не будет, вопрос нужно повторить.'
-IDENTITY_ERROR = 'Личность MYU не подтверждена, поэтому ответы и память остановлены. Нужна проверка настроек на сервере.'
+DB_DOWN = 'База данных временно недоступна. Отвечу после восстановления; если ответа не будет, сообщение нужно повторить.'
+IDENTITY_ERROR = 'Сейчас я не могу отвечать: нужна проверка настроек на сервере.'
 UNKNOWN_RESULT = ('Ответ на это сообщение потерян, а запрос мог быть уже оплачен, поэтому сам я его не повторяю. '
-                  'Если ответ нужен, вопрос нужно отправить ещё раз.')
+                  'Если ответ нужен, сообщение можно отправить ещё раз.')
 MODEL_FAILED = 'Сейчас не удалось получить ответ. Можно попробовать ещё раз немного позже.'
 
 SAVE_WAIT, SEARCH_WAIT, EXTRA_WAIT = 10.0, 35.0, 8.0
@@ -267,10 +267,10 @@ class Service:
                 prompts=self.prompts, system=self._system(person), history=list(history), recall=recall,
                 question=question, fresh_start=not history, history_messages=self.s.history_messages,
                 memory_tokens=self.s.memory_tokens, prompt_tokens=self.s.prompt_tokens,
-                profile_tokens=self.s.profile_tokens, structure_bytes=self.s.structure_bytes)
-            log.info('context row=%d save=%s search=%s found=%d memory_lines=%d profile=%d structure=%s history=%d '
+                profile_tokens=self.s.profile_tokens)
+            log.info('context row=%d save=%s search=%s found=%d memory_lines=%d profile=%d history=%d '
                      'tokens_estimate=%d', row['id'], recall.save, recall.search, len(recall.fragments),
-                     prompt.memory_lines, len(recall.profile), recall.structure is not None, len(history),
+                     prompt.memory_lines, len(recall.profile), len(history),
                      prompt.tokens)
             answer = await self.caller.complete(row['id'], row['event_id'], 'answer', main_model(self.s),
                                                 prompt.messages)
@@ -339,9 +339,8 @@ class Service:
                     queries.append(extra)
             searches = [self._limited(self.memory.search(owner, q, self.s.memory_top_k, self.s.memory_max_chars),
                                       SEARCH_WAIT) for q in queries]
-            profile, structure, *found = await asyncio.gather(
-                self._load_profile(owner), self._load_structure(owner), *searches)
-            recall.profile, recall.structure = profile or [], structure
+            profile, *found = await asyncio.gather(self._load_profile(owner), *searches)
+            recall.profile = profile or []
             recall.fragments = context.merge_fragments(
                 found[0] or [], (found[1] if len(found) > 1 else None) or [], self.s.memory_top_k)
             recall.search = 'found' if recall.fragments else ('failed' if None in found else 'empty')
@@ -366,9 +365,6 @@ class Service:
         if profile is not None:
             dialogue.profile = (time.monotonic() + PROFILE_CACHE, profile)
         return profile
-
-    async def _load_structure(self, owner: int):
-        return await self._limited(self.memory.structure(owner), EXTRA_WAIT) if self.s.structure_enabled else None
 
     # --- helper model calls ------------------------------------------------------------
     async def _rewrite(self, row, question: str, history: list[dict]) -> str | None:

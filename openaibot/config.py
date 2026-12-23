@@ -41,8 +41,6 @@ class Settings:
     db_user: str = 'openaibot'
     db_password: str = field(default='', repr=False)
     myu_http_timeout: int = 10
-    structure_enabled: bool = True
-    structure_bytes: int = 6000
     facts_enabled: bool = True
     facts_model: str = 'gpt-4o-mini'
     facts_min_chars: int = 15
@@ -61,11 +59,12 @@ class Settings:
 
 # The access list keeps its plural name so that an attempt to add a second ID is a visible error.
 _FILE_KEYS = {'owner_telegram_id': 'ALLOWED_TELEGRAM_IDS'}
-# Personal data now lives in the table "users"; old files with these keys still work.
-_OBSOLETE = {'OWNER_NAME', 'OWNER_GENDER', 'OWNER_APPEAL', 'OWNER_LANGUAGE'}
+# Settings of earlier versions: ignored, so old files still work. Personal data now lives in the table "users".
+_OBSOLETE = {'OWNER_NAME', 'OWNER_GENDER', 'OWNER_APPEAL', 'OWNER_LANGUAGE',
+             'STRUCTURE_ENABLED', 'STRUCTURE_BYTES'}
 _RANGES = {
     'owner_telegram_id': (1, MAX_ID), 'myu_expected_user_id': (1, MAX_ID), 'db_port': (1, 65535),
-    'myu_http_timeout': (1, 60), 'structure_bytes': (0, 64000), 'facts_min_chars': (0, 4000),
+    'myu_http_timeout': (1, 60), 'facts_min_chars': (0, 4000),
     'conversation_query_chars': (200, 4000), 'rewrite_max_words': (1, 30), 'history_messages': (0, 40),
     'memory_tokens': (0, 32000), 'prompt_tokens': (1000, 64000), 'memory_top_k': (1, 50),
     'memory_max_chars': (1000, 10000), 'profile_tokens': (0, 8000),
@@ -197,7 +196,7 @@ def load_pricing(path: str | Path) -> dict[str, ModelPrice]:
 PROMPT_KEYS = (
     'system', 'about_named', 'about_gender', 'about_style', 'status_intro', 'save_confirmed', 'save_pending',
     'save_rejected', 'search_found', 'search_empty', 'search_found_in_context', 'search_failed',
-    'dates_rule', 'fresh_start', 'profile_header', 'structure_header', 'facts_instruction', 'rewrite_instruction',
+    'dates_rule', 'fresh_start', 'profile_header', 'facts_instruction', 'rewrite_instruction',
 )
 
 

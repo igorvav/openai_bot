@@ -1,6 +1,6 @@
 # Шаблон: install.sh подставляет каталог установки вместо @BASE@.
 [Unit]
-Description=Single-owner MYU dialogue Telegram bot
+Description=Telegram dialogue bot
 After=network-online.target postgresql.service
 Wants=network-online.target
 StartLimitIntervalSec=0

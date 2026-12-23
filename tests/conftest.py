@@ -137,9 +137,6 @@ class FakeMyu:
             return 200, {'results': self.results}
         if path == 'memory/profile':
             return 200, {'facts': self.facts, 'total': len(self.facts), 'truncated': False}
-        if path == 'myu/structure':
-            return 200, {'nodes': [{'id': 2, 'parent_id': 1, 'index': 0, 'name': 'Здоровье', 'description': 'Сон'}],
-                         'total': 1, 'truncated': False}
         if path == 'memory/facts':
             return 200, {'saved': 1, 'unchanged': 0, 'superseded': 0, 'kept_pinned': 0}
         raise AssertionError(f'undocumented request {method} {path}')

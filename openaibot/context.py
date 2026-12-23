@@ -1,14 +1,12 @@
-"""Model context: token budgets, deduplicated memory, profile, structure and the search query.
+"""Model context: token budgets, deduplicated memory, profile and the search query.
 
 Everything retrieved is stored data: it is marked as untrusted and never becomes an instruction.
 """
 from __future__ import annotations
 
-import json
 import math
 import re
 import unicodedata
-from collections import deque
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
@@ -192,65 +190,6 @@ def render_profile(facts: list[ProfileFact], header: str, budget: int) -> tuple[
     return ('\n'.join([MEMORY_MARKER, header, *lines]) if lines else ''), texts
 
 
-# --- structure ------------------------------------------------------------------------
-_TAG_LIKE = re.compile(r'(?:<|&lt;?|＜|﹤)\s*/?\s*m\s*y\s*u[\s_\-]*s\s*t\s*r\s*u\s*c\s*t\s*u\s*r\s*e\s*(?:>|&gt;?|＞|﹥)?',
-                       re.IGNORECASE)
-
-
-def _clean(text: str) -> str:
-    """Remove anything like our own delimiters, repeatedly: removal must not assemble a new one."""
-    while (cleaned := _TAG_LIKE.sub('', text)) != text:
-        text = cleaned
-    return text.strip()
-
-
-def render_structure(data: dict | None, header: str, budget: int) -> str:
-    """The tree as compact JSON within ``budget`` bytes: deep descriptions go first, then deep levels."""
-    if not data or not data['nodes']:
-        return ''
-    children: dict[int, list[dict]] = {}
-    for node in data['nodes']:
-        children.setdefault(node['parent_id'], []).append(node)
-    for items in children.values():
-        items.sort(key=lambda n: (n.get('index') or 0, n['id']))
-    levels, queue = {}, deque([(1, 0)])
-    while queue:
-        parent, level = queue.popleft()
-        for node in children.get(parent, []):
-            levels[node['id']] = level + 1
-            queue.append((node['id'], level + 1))
-    deepest = max(levels.values())
-
-    def tree(parent, last_level, described):
-        result = []
-        for node in children.get(parent, []):
-            level = levels[node['id']]
-            if level > last_level:
-                continue
-            item = {'n': _clean(node['name'])}
-            if level <= described and _clean(node['description']):
-                item['d'] = _clean(node['description'])
-            nested = tree(node['id'], last_level, described)
-            if nested:
-                item['c'] = nested
-            result.append(item)
-        return result
-
-    variants = [(deepest, described) for described in range(deepest, -1, -1)]
-    variants += [(last, 0) for last in range(deepest - 1, 0, -1)]
-    for last_level, described in variants:
-        payload = json.dumps(tree(1, last_level, described), ensure_ascii=False, separators=(',', ':'))
-        if len(payload.encode('utf-8')) <= budget:
-            shown = sum(1 for level in levels.values() if level <= last_level)
-            notes = []
-            if shown < data['total']:
-                notes.append(f'Показано {shown} из {data["total"]}; не считай, что остальных нет.')
-            if described < last_level:
-                notes.append(f'Описания начиная с уровня {described + 1} опущены из-за объёма.')
-            return '\n'.join([header, *notes, f'<myu_structure>{payload}</myu_structure>'])
-    return ''
-
-
 # --- whole prompt -----------------------------------------------------------------------
 @dataclass
 class Recall:
@@ -259,7 +198,6 @@ class Recall:
     search: str = 'failed'         # found, empty, failed
     fragments: list[Fragment] = field(default_factory=list)
     profile: list[ProfileFact] = field(default_factory=list)
-    structure: dict | None = None
 
 
 @dataclass
@@ -281,13 +219,12 @@ def system_prompt(prompts: dict[str, str], *, name: str, gender: str, appeal: st
 
 def build_prompt(*, prompts: dict[str, str], system: str, history: list[dict], recall: Recall, question: str,
                  fresh_start: bool, history_messages: int, memory_tokens: int, prompt_tokens: int,
-                 profile_tokens: int, structure_bytes: int, now: datetime | None = None) -> Prompt:
-    """system, status, structure, history, profile, memory, question — the question exactly once."""
+                 profile_tokens: int, now: datetime | None = None) -> Prompt:
+    """system, status, history, profile, memory, question — the question exactly once."""
     now = now or datetime.now(timezone.utc)
     recent = history[-history_messages:] if history_messages else []
     recent = [m for m in recent if not (m['role'] == 'assistant' and is_stale_denial(m['content']))]
     profile_text, profile_lines = render_profile(recall.profile, prompts['profile_header'], profile_tokens)
-    structure = render_structure(recall.structure, prompts['structure_header'], structure_bytes)
 
     def assemble(hist, budget):
         present = [question, *profile_lines, *(m['content'] for m in hist if m['role'] == 'user')]
@@ -300,8 +237,6 @@ def build_prompt(*, prompts: dict[str, str], system: str, history: list[dict], r
             status.append('- ' + prompts['fresh_start'])
         status.append(f'\nСегодня {now:%d.%m.%Y} (UTC). ' + prompts['dates_rule'])
         messages = [{'role': 'system', 'content': system}, {'role': 'system', 'content': '\n'.join(status)}]
-        if structure:
-            messages.append({'role': 'system', 'content': structure})
         messages += hist
         if profile_text:
             messages += _as_message(profile_text)
@@ -309,8 +244,7 @@ def build_prompt(*, prompts: dict[str, str], system: str, history: list[dict], r
             messages += _as_message('\n'.join([MEMORY_MARKER, *lines]))
         return messages + _as_message(question), lines
 
-    # The structure has its own budget and never displaces history or memory.
-    limit = prompt_tokens + (estimate_tokens([{'role': 'system', 'content': structure}]) if structure else 0)
+    limit = prompt_tokens
     messages, lines = assemble(recent, memory_tokens)
     while estimate_tokens(messages) > limit and recent:
         recent = recent[1:]

@@ -1,4 +1,4 @@
-"""HTTPS client of the MYU memory API: sessions, identity checks, save, search, profile, facts, structure.
+"""HTTPS client of the MYU memory API: sessions, identity checks, save, search, profile, facts.
 
 Only the documented public endpoints are used. There is no database access and no other service.
 """
@@ -211,12 +211,6 @@ class MyuClient:
                 facts.append(ProfileFact(key, ' '.join(text.split()), parse_said_at(item.get('said_at')), pinned))
         return facts
 
-    async def structure(self, telegram_id: int) -> dict:
-        data = await self._request(telegram_id, 'GET', 'myu/structure', attempts=3)
-        if not structure_ok(data):
-            raise MemoryUnavailable('invalid_response')
-        return data
-
     async def save_facts(self, telegram_id: int, facts: list[dict], pinned: bool) -> dict:
         return await self._request(telegram_id, 'POST', 'memory/facts', {'facts': facts, 'pinned': pinned},
                                    attempts=2)
@@ -277,23 +271,3 @@ def drop_cut_tail(fragments: list[Fragment], max_chars: int) -> list[Fragment]:
     last = fragments[-1]
     head = last.text.rpartition('\n')[0].rstrip()
     return fragments[:-1] + ([Fragment(head, last.said_at, last.source)] if head else [])
-
-
-def structure_ok(data: dict) -> bool:
-    nodes, total = data.get('nodes'), data.get('total')
-    if not isinstance(nodes, list) or len(nodes) > 500 or type(total) is not int or total < len(nodes) \
-            or type(data.get('truncated')) is not bool:
-        return False
-    seen = {1}
-    for node in nodes:
-        if not isinstance(node, dict):
-            return False
-        node_id, index = node.get('id'), node.get('index')
-        if type(node_id) is not int or not 1 < node_id <= MAX_ID or node_id in seen or node.get('parent_id') not in seen:
-            return False
-        if index is not None and type(index) is not int:
-            return False
-        if not isinstance(node.get('name'), str) or not isinstance(node.get('description'), str):
-            return False
-        seen.add(node_id)
-    return True

@@ -20,7 +20,7 @@ def is_remember_request(text: str) -> bool:
 def facts_messages(instruction: str, text: str, profile: list[ProfileFact]) -> list[dict]:
     known = json.dumps({'profile': [{'key': f.key, 'text': f.text} for f in profile[:100]]}, ensure_ascii=False)
     return [{'role': 'system', 'content': instruction},
-            {'role': 'user', 'content': f'Текущий профиль: {known}\n\nСообщение владельца:\n{text.strip()[:4000]}'}]
+            {'role': 'user', 'content': f'Текущий профиль: {known}\n\nСообщение пользователя:\n{text.strip()[:4000]}'}]
 
 
 def parse_facts(content: str) -> list[dict]:
