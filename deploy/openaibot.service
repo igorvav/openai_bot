@@ -1,0 +1,38 @@
+# Шаблон: install.sh подставляет каталог установки вместо @BASE@.
+[Unit]
+Description=Single-owner MYU dialogue Telegram bot
+After=network-online.target postgresql.service
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=openaibot
+Group=openaibot
+WorkingDirectory=@BASE@/app/
+ExecStart=@BASE@/.venv/bin/python @BASE@/app/main.py --config @BASE@/openaibot.env
+Environment=PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
+Restart=on-failure
+RestartSec=10
+# 78: ошибка настроек, повторный запуск не поможет
+RestartPreventExitStatus=78
+# Текущему ответу даётся время закончиться
+KillSignal=SIGTERM
+TimeoutStopSec=150
+UMask=0077
+LimitCORE=0
+NoNewPrivileges=true
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,18 @@
+# Секреты и рабочие настройки
+*.env
+.env*
+!.env.example
+prompts.toml
+*.key
+*.pem
+# Окружение и временные файлы
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+*.log
+*.sql.gz
+*.dump
+.idea/
+.vscode/
