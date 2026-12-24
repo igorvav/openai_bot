@@ -55,6 +55,7 @@ class Settings:
     memory_top_k: int = 12
     memory_max_chars: int = 8000
     profile_tokens: int = 600
+    log_dir: str = ''  # empty: questions, prompts and answers are not written to files
 
 
 # The access list keeps its plural name so that an attempt to add a second ID is a visible error.
@@ -152,6 +153,8 @@ def _validate(s: Settings) -> None:
         # Other people are allowed only with the bot's own memory, where a user is known by the Telegram ID.
         raise ConfigError('ONLY_ONE=False требует отдельной памяти бота: MYU_EXPECTED_USER_ID должен быть '
                           'равен ALLOWED_TELEGRAM_IDS')
+    if s.log_dir and not Path(s.log_dir).is_absolute():
+        raise ConfigError('LOG_DIR должен быть полным путём')
     check_base_url(s.myu_api_base_url)
     if not s.debug and not s.allow_expensive_model:
         raise ConfigError('DEBUG=False включает дорогую модель: подтверди это параметром ALLOW_EXPENSIVE_MODEL=true')

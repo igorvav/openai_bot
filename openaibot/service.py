@@ -1,6 +1,7 @@
 """Message pipeline: intake -> database -> memory -> model -> Telegram, plus delivery to VMEM.
 
-Texts are never logged. Answers, prompts and retrieved memory live only in process memory.
+Texts never go to the journal. Answers, prompts and retrieved memory live only in process memory,
+unless the owner sets LOG_DIR (dialogue_log.py).
 """
 from __future__ import annotations
 
@@ -19,6 +20,7 @@ from . import context, facts
 from .access import is_own_words, private_message
 from .config import Settings
 from .db import DB_ERRORS, MAX_PROCESSING_ATTEMPTS, Database
+from .dialogue_log import DialogueLog, format_prompt
 from .memory import MAX_TEXT, IdentityBlocked, MemoryRejected, MemoryUnavailable, MyuClient
 from .models import CallFailed, PaidCaller, helper_model, main_model
 from .presentation import Sender
@@ -104,6 +106,7 @@ class Service:
         self.memory, self.caller, self._sleep = memory, caller, sleep
         self.sender = Sender(bot, sleep=sleep)
         self.delivery = Delivery(db, memory)
+        self.files = DialogueLog(settings.log_dir)
         self._dialogues: dict[int, Dialogue] = {}
         self.offset: int | None = None
         self._waiting: dict[int, int] = {}
@@ -258,6 +261,7 @@ class Service:
         save = asyncio.create_task(self.delivery.deliver(row))
         self._track(save)
         question = row['message_text'].strip()
+        await asyncio.to_thread(self.files.write, 'q', row, question)
         try:
             person = await self.db.user(owner)
             if person is None:
@@ -272,6 +276,8 @@ class Service:
                      'tokens_estimate=%d', row['id'], recall.save, recall.search, len(recall.fragments),
                      prompt.memory_lines, len(recall.profile), len(history),
                      prompt.tokens)
+            await asyncio.to_thread(self.files.write, 'p', row,
+                                    format_prompt(prompt.messages, main_model(self.s).model))
             answer = await self.caller.complete(row['id'], row['event_id'], 'answer', main_model(self.s),
                                                 prompt.messages)
         except IdentityBlocked:
@@ -311,6 +317,7 @@ class Service:
         if state == 'answered' and not delivered:
             state = 'undelivered'
         log.info('processing row=%d state=%s', row['id'], state)
+        await asyncio.to_thread(self.files.write, 'a', row, text if state == 'answered' else f'[{state}]\n{text}')
         for delay in (1, 5, None):
             try:
                 await self.db.set_state(row['id'], state)

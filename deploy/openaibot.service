@@ -25,6 +25,8 @@ NoNewPrivileges=true
 CapabilityBoundingSet=
 ProtectSystem=strict
 ProtectHome=read-only
+# Единственное место, куда служба может писать: файлы LOG_DIR
+ReadWritePaths=-@BASE@/data
 PrivateTmp=true
 PrivateDevices=true
 ProtectKernelTunables=true

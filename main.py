@@ -12,6 +12,7 @@ from aiogram.exceptions import TelegramAPIError
 
 from openaibot.config import APP_DIR, ConfigError, Settings, load_pricing, load_prompts, load_settings
 from openaibot.db import DB_ERRORS, Database, create_pool
+from openaibot.dialogue_log import check_log_dir
 from openaibot.memory import IdentityBlocked, MemoryUnavailable, MyuClient
 from openaibot.models import PaidCaller, build_openai_client, check_model_policy, main_model, missing_models, used_models
 from openaibot.service import Service
@@ -50,6 +51,7 @@ def load(path: str):
     settings = load_settings(path)
     prompts, prices = load_prompts(settings.prompts_file), load_pricing(settings.pricing_file)
     check_model_policy(settings, prices)
+    check_log_dir(settings.log_dir)
     return settings, prompts, prices
 
 

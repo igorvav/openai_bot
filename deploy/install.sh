@@ -54,6 +54,9 @@ main() {
         chown "$SVC:$SVC" "$base/$name"; chmod 0600 "$base/$name"
     done
 
+    # Для LOG_DIR: писать сюда может только служба, читать она и root
+    install -d -o "$SVC" -g "$SVC" -m 0700 "$base/data"
+
     echo "== 5. PostgreSQL"
     [ "$(as_postgres -d postgres -Atc "SELECT 1 FROM pg_roles WHERE rolname='$SVC'")" = 1 ] ||
         as_postgres -d postgres -c "CREATE ROLE $SVC LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS"

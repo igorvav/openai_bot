@@ -408,3 +408,33 @@ async def test_only_documented_memory_endpoints_are_used(world):
         'session', 'memory/save', 'memory/search', 'memory/profile', 'memory/facts'}
     assert all('owner_id' not in (body or {}) for _, _, _, body in world.myu.log)
     assert 'Ответ модели' not in str(world.myu.log)
+
+
+def log_files(root, person=OWNER):
+    return {p.name.partition('_')[0] + p.stem.rpartition('_')[2]: p for p in root.glob(f'{person}/.msg_logs/*/*/*/*.txt')}
+
+
+async def test_log_dir_keeps_question_prompt_and_answer(world, tmp_path):
+    world.start(log_dir=str(tmp_path))
+    world.myu.results = [{'text': 'Любит горы'}]
+    await world.say('/start')
+    await world.say('Чужой', sender=STRANGER, chat=STRANGER)
+    await world.say('Первый вопрос')
+    world.openai.script = [ValueError('private')]
+    await world.say('Второй вопрос')
+    files = log_files(tmp_path)
+    assert set(files) == {'q1', 'p1', 'a1', 'q2', 'p2', 'a2'} and [p.name for p in tmp_path.iterdir()] == [str(OWNER)]
+    assert files['q1'].read_text() == 'Первый вопрос\n' and files['a1'].read_text() == 'Ответ модели\n'
+    prompt = files['p1'].read_text()
+    assert prompt.startswith('model: gpt-6-luna\n\n=== system ===') and 'Любит горы' in prompt and 'Первый вопрос' in prompt
+    assert all(m['content'] in prompt for m in answers(world)[0]['messages'])
+    assert files['a2'].read_text().startswith('[') and 'private' not in files['a2'].read_text()
+    assert all(p.stat().st_mode & 0o777 == 0o600 for p in files.values())
+
+
+async def test_log_write_failure_does_not_break_the_answer(world, tmp_path, caplog):
+    world.start(log_dir=str(tmp_path / 'missing' / 'x'))
+    (tmp_path / 'missing').write_text('')
+    await world.say('Обычный-вопрос')
+    assert world.telegram.edits == ['Ответ модели'] and 'class=NotADirectoryError' in caplog.text
+    assert 'Обычный-вопрос' not in caplog.text
