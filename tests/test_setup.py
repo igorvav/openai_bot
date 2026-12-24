@@ -143,7 +143,7 @@ def test_nothing_shown_to_people_or_the_model_mentions_other_projects():
     texts = [v for k, v in vars(service).items() if k.isupper() and isinstance(v, str)] + [context.MEMORY_MARKER]
     texts += load_prompts(ROOT / 'config/prompts.example.toml', private=False).values()
     texts += [m['content'] for m in facts.facts_messages('', '', [])]
-    assert 'Утешитель' in service.GREETING
+    assert 'GURU' in service.GREETING
     assert not [t for t in texts if re.search(r'вселенн|myu|universe|владел', t, re.IGNORECASE)]
 
 

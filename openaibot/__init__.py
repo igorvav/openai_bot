@@ -1,1 +1,1 @@
-"""Standalone Telegram bot for emotional support with long-term memory."""
+"""Standalone Telegram mentor bot with long-term memory."""
